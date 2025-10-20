@@ -55,23 +55,28 @@ const AudioGenerator = () => {
         signal[i] = (Math.random() * 2 - 1);
       }
 
+      // Pad to next power of 2 for FFT efficiency
+      const paddedSize = Math.pow(2, Math.ceil(Math.log2(numSamples)));
+      const paddedSignal = new Float32Array(paddedSize);
+      paddedSignal.set(signal);
+
       // Apply FFT-based bandpass filter (matching Python implementation)
       // Create frequency array
-      const freqs = new Float32Array(numSamples);
-      for (let i = 0; i < numSamples; i++) {
-        if (i <= numSamples / 2) {
-          freqs[i] = i * sampleRate / numSamples;
+      const freqs = new Float32Array(paddedSize);
+      for (let i = 0; i < paddedSize; i++) {
+        if (i <= paddedSize / 2) {
+          freqs[i] = i * sampleRate / paddedSize;
         } else {
-          freqs[i] = (i - numSamples) * sampleRate / numSamples;
+          freqs[i] = (i - paddedSize) * sampleRate / paddedSize;
         }
       }
 
       // Perform FFT on noise
-      const fftResult = fft(signal);
+      const fftResult = fft(paddedSignal);
 
       // Create bandpass filter (Gaussian centered at frequency)
-      const bandpassFilter = new Float32Array(numSamples);
-      for (let i = 0; i < numSamples; i++) {
+      const bandpassFilter = new Float32Array(paddedSize);
+      for (let i = 0; i < paddedSize; i++) {
         // Positive frequency component
         const diff1 = (freqs[i] - freq) / (freqWidth / 2);
         bandpassFilter[i] = Math.exp(-0.5 * diff1 * diff1);
@@ -82,13 +87,16 @@ const AudioGenerator = () => {
       }
 
       // Apply filter to FFT
-      for (let i = 0; i < numSamples; i++) {
+      for (let i = 0; i < paddedSize; i++) {
         fftResult.real[i] *= bandpassFilter[i];
         fftResult.imag[i] *= bandpassFilter[i];
       }
 
       // Inverse FFT
-      signal = ifft(fftResult);
+      const filteredSignal = ifft(fftResult);
+      
+      // Extract original length
+      signal = filteredSignal.slice(0, numSamples);
     }
 
     // Apply fade-in and fade-out
@@ -105,9 +113,13 @@ const AudioGenerator = () => {
     return normalizeSignal(signal);
   };
 
-  // FFT implementation
+  // Optimized FFT implementation (Cooley-Tukey)
   const fft = (signal) => {
     const n = signal.length;
+    
+    // Must be power of 2
+    if (n === 1) return { real: signal, imag: new Float32Array(1) };
+    
     const real = new Float32Array(signal);
     const imag = new Float32Array(n);
     
@@ -129,9 +141,13 @@ const AudioGenerator = () => {
     for (let len = 2; len <= n; len <<= 1) {
       const halfLen = len >> 1;
       const angle = -2 * Math.PI / len;
+      const wlenReal = Math.cos(angle);
+      const wlenImag = Math.sin(angle);
+      
       for (let i = 0; i < n; i += len) {
         let wReal = 1;
         let wImag = 0;
+        
         for (let j = 0; j < halfLen; j++) {
           const evenIdx = i + j;
           const oddIdx = i + j + halfLen;
@@ -144,8 +160,8 @@ const AudioGenerator = () => {
           real[evenIdx] += tReal;
           imag[evenIdx] += tImag;
           
-          const nextWReal = wReal * Math.cos(angle) - wImag * Math.sin(angle);
-          const nextWImag = wReal * Math.sin(angle) + wImag * Math.cos(angle);
+          const nextWReal = wReal * wlenReal - wImag * wlenImag;
+          const nextWImag = wReal * wlenImag + wImag * wlenReal;
           wReal = nextWReal;
           wImag = nextWImag;
         }
@@ -159,19 +175,19 @@ const AudioGenerator = () => {
   const ifft = (fftResult) => {
     const n = fftResult.real.length;
     
-    // Conjugate
-    const imag = new Float32Array(n);
+    // Conjugate the complex numbers
+    const conjImag = new Float32Array(n);
     for (let i = 0; i < n; i++) {
-      imag[i] = -fftResult.imag[i];
+      conjImag[i] = -fftResult.imag[i];
     }
     
-    // Forward FFT
-    const result = fft(fftResult.real);
-    for (let i = 0; i < n; i++) {
-      result.imag[i] = -result.imag[i];
-    }
+    // Create conjugated input
+    const conjReal = new Float32Array(fftResult.real);
     
-    // Scale
+    // Forward FFT on conjugated input
+    const result = fft(conjReal);
+    
+    // Conjugate output and scale
     const signal = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       signal[i] = result.real[i] / n;
