@@ -44,55 +44,140 @@ const AudioGenerator = () => {
     let signal = new Float32Array(numSamples);
 
     if (freqWidth === 0) {
+      // Pure sine wave
       for (let i = 0; i < numSamples; i++) {
         const t = i / sampleRate;
         signal[i] = Math.sin(2 * Math.PI * freq * t);
       }
     } else {
-      // Generate white noise and apply bandpass filter
+      // Generate white noise
       for (let i = 0; i < numSamples; i++) {
         signal[i] = (Math.random() * 2 - 1);
       }
 
-      // Simple bandpass filter in time domain
-      const Q = freq / freqWidth;
-      const omega = 2 * Math.PI * freq / sampleRate;
-      const alpha = Math.sin(omega) / (2 * Q);
-      const cosOmega = Math.cos(omega);
-      
-      const b0 = alpha;
-      const b1 = 0;
-      const b2 = -alpha;
-      const a0 = 1 + alpha;
-      const a1 = -2 * cosOmega;
-      const a2 = 1 - alpha;
-
-      const filtered = new Float32Array(numSamples);
-      let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
-
+      // Apply FFT-based bandpass filter (matching Python implementation)
+      // Create frequency array
+      const freqs = new Float32Array(numSamples);
       for (let i = 0; i < numSamples; i++) {
-        const x0 = signal[i];
-        filtered[i] = (b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
-        x2 = x1;
-        x1 = x0;
-        y2 = y1;
-        y1 = filtered[i];
+        if (i <= numSamples / 2) {
+          freqs[i] = i * sampleRate / numSamples;
+        } else {
+          freqs[i] = (i - numSamples) * sampleRate / numSamples;
+        }
       }
-      signal = filtered;
+
+      // Perform FFT on noise
+      const fftResult = fft(signal);
+
+      // Create bandpass filter (Gaussian centered at frequency)
+      const bandpassFilter = new Float32Array(numSamples);
+      for (let i = 0; i < numSamples; i++) {
+        // Positive frequency component
+        const diff1 = (freqs[i] - freq) / (freqWidth / 2);
+        bandpassFilter[i] = Math.exp(-0.5 * diff1 * diff1);
+        
+        // Negative frequency component (mirror)
+        const diff2 = (freqs[i] + freq) / (freqWidth / 2);
+        bandpassFilter[i] += Math.exp(-0.5 * diff2 * diff2);
+      }
+
+      // Apply filter to FFT
+      for (let i = 0; i < numSamples; i++) {
+        fftResult.real[i] *= bandpassFilter[i];
+        fftResult.imag[i] *= bandpassFilter[i];
+      }
+
+      // Inverse FFT
+      signal = ifft(fftResult);
     }
 
     // Apply fade-in and fade-out
     const fadeIn = generateFade(1, sampleRate, true);
     const fadeOut = generateFade(1, sampleRate, false);
     
-    for (let i = 0; i < fadeIn.length; i++) {
+    for (let i = 0; i < fadeIn.length && i < signal.length; i++) {
       signal[i] *= fadeIn[i];
     }
-    for (let i = 0; i < fadeOut.length; i++) {
+    for (let i = 0; i < fadeOut.length && i < signal.length; i++) {
       signal[signal.length - fadeOut.length + i] *= fadeOut[i];
     }
 
     return normalizeSignal(signal);
+  };
+
+  // FFT implementation
+  const fft = (signal) => {
+    const n = signal.length;
+    const real = new Float32Array(signal);
+    const imag = new Float32Array(n);
+    
+    // Bit reversal
+    let j = 0;
+    for (let i = 0; i < n - 1; i++) {
+      if (i < j) {
+        [real[i], real[j]] = [real[j], real[i]];
+      }
+      let k = n >> 1;
+      while (k <= j) {
+        j -= k;
+        k >>= 1;
+      }
+      j += k;
+    }
+    
+    // Cooley-Tukey FFT
+    for (let len = 2; len <= n; len <<= 1) {
+      const halfLen = len >> 1;
+      const angle = -2 * Math.PI / len;
+      for (let i = 0; i < n; i += len) {
+        let wReal = 1;
+        let wImag = 0;
+        for (let j = 0; j < halfLen; j++) {
+          const evenIdx = i + j;
+          const oddIdx = i + j + halfLen;
+          
+          const tReal = real[oddIdx] * wReal - imag[oddIdx] * wImag;
+          const tImag = real[oddIdx] * wImag + imag[oddIdx] * wReal;
+          
+          real[oddIdx] = real[evenIdx] - tReal;
+          imag[oddIdx] = imag[evenIdx] - tImag;
+          real[evenIdx] += tReal;
+          imag[evenIdx] += tImag;
+          
+          const nextWReal = wReal * Math.cos(angle) - wImag * Math.sin(angle);
+          const nextWImag = wReal * Math.sin(angle) + wImag * Math.cos(angle);
+          wReal = nextWReal;
+          wImag = nextWImag;
+        }
+      }
+    }
+    
+    return { real, imag };
+  };
+
+  // Inverse FFT implementation
+  const ifft = (fftResult) => {
+    const n = fftResult.real.length;
+    
+    // Conjugate
+    const imag = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      imag[i] = -fftResult.imag[i];
+    }
+    
+    // Forward FFT
+    const result = fft(fftResult.real);
+    for (let i = 0; i < n; i++) {
+      result.imag[i] = -result.imag[i];
+    }
+    
+    // Scale
+    const signal = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      signal[i] = result.real[i] / n;
+    }
+    
+    return signal;
   };
 
   const playAudio = () => {
